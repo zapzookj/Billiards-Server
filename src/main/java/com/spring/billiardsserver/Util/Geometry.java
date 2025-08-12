@@ -113,6 +113,11 @@ public class Geometry {
         }
     }
 
+    public BallPos nextWallHit(BallPos start, double dx, double dy, String wall, TableSpec t){
+        BallPos to = new BallPos(start.x() + dx * 10, start.y() + dy * 10);
+        return lineToWallIntersection(start, to, wall, t);
+    }
+
     public double segmentPointMinDist(BallPos A, BallPos B, BallPos C){
         double ax=A.x(), ay=A.y(), bx=B.x(), by=B.y(), cx=C.x(), cy=C.y();
         double vx=bx-ax, vy=by-ay;
@@ -151,5 +156,13 @@ public class Geometry {
         double x = clamp(p.x(), eps, t.w()-eps);
         double y = clamp(p.y(), eps, t.h()-eps);
         return new BallPos(x,y);
+    }
+
+    public double[] reflectDir(double dx, double dy, String wall) {
+        return switch (wall){
+            case "left","right" -> new double[]{-dx, dy};
+            case "top","bottom" -> new double[]{dx, -dy};
+            default -> new double[]{dx, dy};
+        };
     }
 }

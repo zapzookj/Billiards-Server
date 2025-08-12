@@ -40,19 +40,35 @@ public class ShotEngine {
                 Plan oneC = oneCushionPlan(cue, rA, rB, opp, t, order, wall);
                 if (oneC != null) candidates.add(oneC);
             }
+
+            // 3) 투 쿠션
+            for (String wall : WALLS) {
+                for (String wall2 : WALLS) {
+                    if (wall2.equals(wall)) continue;
+                    Plan twoC = twoCushionPlan(cue, rA, rB, opp, t, order, wall, wall2);
+                    if (twoC != null) candidates.add(twoC);
+                }
+            }
+
+            // 4) 쓰리 쿠션
+            for (String wall : WALLS) {
+                for (String wall2 : WALLS) {
+                    for (String wall3 : WALLS) {
+                        if (wall2.equals(wall) || wall3.equals(wall2)) continue;
+                        Plan threeC = threeCushionPlan(cue, rA, rB, opp, t, order, wall, wall2, wall3);
+                        if (threeC != null) candidates.add(threeC);
+                    }
+                }
+            }
         }
 
         // score 를 내림차순으로 정렬하여 top 3를 반환
         candidates.sort(Comparator.comparingDouble(Plan::score).reversed());
-        int k = Math.min(3, candidates.size());
+        int k = Math.min(10, candidates.size());
         return new PlanResponseDto(new ArrayList<>(candidates.subList(0, k)));
     }
 
     private Plan directPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp, TableSpec t, int[] order) {
-//        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR()) || geometry.segmentHitsBall(aim, rB, opp, t.ballR())) {
-//            return null;
-//        }
-
         double angle = geometry.angleDeg(rA, cue, rB);
         double thick = geometry.thicknessFromDeflection(angle);
         double kiss = kissRisk(cue, rA, rB);
@@ -60,6 +76,10 @@ public class ShotEngine {
         double pathLen = geometry.dist(cue, aim) + geometry.dist(aim, rB);
         String speed = speedFromPathLen(pathLen);
         String contact = contactStyle(cue, rA, rB);
+
+        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR()) || geometry.segmentHitsBall(aim, rB, opp, t.ballR())) {
+            return null;
+        }
 
         List<double[]> poly = new ArrayList<>();
         poly.add(new double[]{cue.x(), cue.y()});
@@ -114,8 +134,8 @@ public class ShotEngine {
         String contact = contactStyle(cue, rA, hit);
 
         // 스코어링
-        double lenScore = 1.0 / (1.0 + pathLen); // shorter better
-        double cushionPenalty = 0.0; // exactly 1 cushion — neutral
+        double lenScore = 1.0 / (1.0 + pathLen);
+        double cushionPenalty = 0.0;
         double riskPenalty = 0.5 * kiss + 0.3 * oppTouch;
 
         double score = geometry.clamp(0.25 + 0.55 * lenScore + 0.20 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
@@ -141,8 +161,136 @@ public class ShotEngine {
         );
     }
 
+    private Plan twoCushionPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp,
+                                TableSpec t, int[] order, String wall, String wall2) {
+        BallPos m2 = geometry.mirror(rB, wall2, t);
+        BallPos m12 = geometry.mirror(m2, wall, t);
+        BallPos hit = geometry.lineToWallIntersection(rA, m12, wall, t);
+        if (hit == null) return null;
+        hit = geometry.clampToTable(hit, t);
+
+        double dir1x = m2.x() - hit.x();
+        double dir1y = m2.y() - hit.y();
+        BallPos hit2 = geometry.nextWallHit(hit, dir1x, dir1y, wall2, t);
+        if (hit2 == null) return null;
+        hit2 = geometry.clampToTable(hit2, t);
+
+        double angle = geometry.angleDeg(rA, cue, hit);
+        double thick = geometry.thicknessFromDeflection(angle);
+        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+
+        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(rA, hit, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(hit, hit2, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(hit2, rB, opp, t.ballR())) return null;
+
+        double kiss = kissRisk(cue, rA, hit) * 0.7;
+        double oppTouch = 0.0;
+        double pathLen = geometry.dist(cue, aim) + geometry.dist(rA, hit) + geometry.dist(hit, hit2) + geometry.dist(hit2, rB);
+        String speed = speedFromPathLen(pathLen);
+
+        String contact = contactStyle(cue, rA, hit);
+
+        double lenScore = 1.0 / (1.0 + pathLen);
+        double cushionPenalty = 0.0;
+        double riskPenalty = 0.5 * kiss + 0.3 * oppTouch;
+        double score = geometry.clamp(0.3 + 0.5 * lenScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
+
+        List<double[]> poly = List.of(
+            new double[]{cue.x(), cue.y()},
+            new double[]{aim.x(), aim.y()},
+            new double[]{hit.x(), hit.y()},
+            new double[]{hit2.x(), hit2.y()},
+            new double[]{rB.x(), rB.y()}
+        );
+
+        Tip tip = tipForWall(wall);
+
+        return new Plan(
+            "twoC_" + wall + "_" + wall2,
+            List.of("red" + order[0], "red" + order[1]),
+            thick,
+            tip,
+            speed,
+            contact,
+            List.of(wall, wall2),
+            aim,
+            poly,
+            new Risk(kiss, oppTouch),
+            score,
+            "투쿠션(" + wall + ", " + wall2 + ")"
+        );
+    }
+
+    private Plan threeCushionPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp,
+                                  TableSpec t, int[] order, String wall, String wall2, String wall3) {
+        BallPos m3 = geometry.mirror(rB, wall3, t);
+        BallPos m23 = geometry.mirror(m3, wall2, t);
+        BallPos m123 = geometry.mirror(m23, wall, t);
+        BallPos hit = geometry.lineToWallIntersection(rA, m123, wall, t);
+        if (hit == null) return null;
+        hit = geometry.clampToTable(hit, t);
+
+        double[] d1 = geometry.reflectDir(m23.x() - hit.x(), m23.y() - hit.y(), wall);
+        BallPos hit2 = geometry.nextWallHit(hit, d1[0], d1[1], wall2, t);
+        if (hit2 == null) return null;
+        hit2 = geometry.clampToTable(hit2, t);
+
+        double[] d2 = geometry.reflectDir(m3.x() - hit2.x(), m3.y() - hit2.y(), wall2);
+        BallPos hit3 = geometry.nextWallHit(hit2, d2[0], d2[1], wall3, t);
+        if (hit3 == null) return null;
+        hit3 = geometry.clampToTable(hit3, t);
+
+        double angle = geometry.angleDeg(rA, cue, hit);
+        double thick = geometry.thicknessFromDeflection(angle);
+        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+
+        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(rA, hit, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(hit, hit2, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(hit2, hit3, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(hit3, rB, opp, t.ballR())) return null;
+
+        double kiss = kissRisk(cue, rA, hit) * 0.6;
+        double oppTouch = 0.0;
+        double pathLen = geometry.dist(cue, aim) + geometry.dist(rA, hit) + geometry.dist(hit, hit2) + geometry.dist(hit2, hit3) + geometry.dist(hit3, rB);
+        String speed = speedFromPathLen(pathLen);
+        String contact = contactStyle(cue, rA, hit);
+
+        double lenScore = 1.0 / (1.0 + pathLen);
+        double cushionPenalty = 0.0;
+        double riskPenalty = 0.5 * kiss + 0.3 * oppTouch;
+        double score = geometry.clamp(0.35 + 0.45 * lenScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
+
+        List<double[]> poly = List.of(
+            new double[]{cue.x(), cue.y()},
+            new double[]{aim.x(), aim.y()},
+            new double[]{hit.x(), hit.y()},
+            new double[]{hit2.x(), hit2.y()},
+            new double[]{hit3.x(), hit3.y()},
+            new double[]{rB.x(), rB.y()}
+        );
+
+        Tip tip = tipForWall(wall);
+
+        return new Plan(
+            "threeC_" + wall + "_" + wall2 + "_" + wall3,
+            List.of("red" + order[0], "red" + order[1]),
+            thick,
+            tip,
+            speed,
+            contact,
+            List.of(wall, wall2, wall3),
+            aim,
+            poly,
+            new Risk(kiss, oppTouch),
+            score,
+            "쓰리쿠션(" + wall + ", " + wall2 + ", " + wall3 + ")"
+        );
+    }
+
     private Tip tipForWall(String wall) {
-        // simple mapping: left/right cushion -> use side towards that wall
+        // 단순 매핑
         return switch (wall) {
             case "left" -> new Tip("top", "left", 1);
             case "right" -> new Tip("top", "right", 1);
@@ -153,7 +301,7 @@ public class ShotEngine {
     }
 
     private double kissRisk(BallPos cue, BallPos rA, BallPos next) {
-        double ang = geometry.angleDeg(rA, cue, next); // degrees
+        double ang = geometry.angleDeg(rA, cue, next);
         double d = geometry.dist(rA, next);
         double angRisk = (ang < 15) ? 0.6 : (ang < 25 ? 0.35 : 0.15);
         double distRisk = d < 0.25 ? 0.5 : (d < 0.5 ? 0.3 : 0.1);
