@@ -64,7 +64,7 @@ public class ShotEngine {
 
         // score 를 내림차순으로 정렬하여 top 3를 반환
         candidates.sort(Comparator.comparingDouble(Plan::score).reversed());
-        int k = Math.min(10, candidates.size());
+        int k = Math.min(3, candidates.size());
         return new PlanResponseDto(new ArrayList<>(candidates.subList(0, k)));
     }
 
