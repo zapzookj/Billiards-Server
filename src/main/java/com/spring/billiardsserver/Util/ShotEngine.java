@@ -57,6 +57,9 @@ public class ShotEngine {
         double thick = geometry.thicknessFromDeflection(angle);
         double kiss = kissRisk(cue, rA, rB);
         BallPos aim = geometry.aimWithThickness(cue, rA, rB, t.ballR(), thick);
+        double pathLen = geometry.dist(cue, aim) + geometry.dist(aim, rB);
+        String speed = speedFromPathLen(pathLen);
+        String contact = contactStyle(cue, rA, rB);
 
         List<double[]> poly = new ArrayList<>();
         poly.add(new double[]{cue.x(), cue.y()});
@@ -74,13 +77,14 @@ public class ShotEngine {
             List.of("red" + order[0], "red" + order[1]),
             thick,
             new Tip("top", "none", 1),
-            "medium",
+            speed,
+            contact,
             List.of(),
             aim,
             poly,
             new Risk(kiss, 0.0),
             score,
-            "direct 공략: 상단 위주, 두께는 각에 맞춰 조정"
+            "direct 공략"
         );
     }
 
@@ -105,9 +109,11 @@ public class ShotEngine {
         // 키스 위험 & 경로 길이
         double kiss = kissRisk(cue, rA, hit) * 0.8; // cushion route는 보통 키스 위험 조금 낮음
         double oppTouch = 0.0;
+        double pathLen = geometry.dist(cue, aim) + geometry.dist(rA, hit) + geometry.dist(hit, rB);
+        String speed = speedFromPathLen(pathLen);
+        String contact = contactStyle(cue, rA, hit);
 
         // 스코어링
-        double pathLen = geometry.dist(cue, aim) + geometry.dist(rA, hit) + geometry.dist(hit, rB);
         double lenScore = 1.0 / (1.0 + pathLen); // shorter better
         double cushionPenalty = 0.0; // exactly 1 cushion — neutral
         double riskPenalty = 0.5 * kiss + 0.3 * oppTouch;
@@ -124,13 +130,14 @@ public class ShotEngine {
             List.of("red" + order[0], "red" + order[1]),
             thick,
             tip,
-            "medium",
+            speed,
+            contact,
             List.of(wall),
             aim,
             poly,
             new Risk(kiss, oppTouch),
             score,
-            "원쿠션(" + wall + ") 경로: 얇게/중간 두께 + 사이드 회전"
+            "원쿠션(" + wall + ")"
         );
     }
 
@@ -160,5 +167,17 @@ public class ShotEngine {
         poly.add(new double[]{hit.x(), hit.y()});
         poly.add(new double[]{rB.x(), rB.y()});
         return poly;
+    }
+
+    private String speedFromPathLen(double L){
+        if (L < 0.8) return "soft";
+        if (L < 1.6) return "medium";
+        return "hard";
+    }
+    private String contactStyle(BallPos cue, BallPos rA, BallPos toward){
+        double ix = rA.x() - cue.x(), iy = rA.y() - cue.y();
+        double ox = toward.x() - rA.x(), oy = toward.y() - rA.y();
+        double cos = (ix * ox + iy * oy) / Math.max(1e-9, Math.hypot(ix, iy) * Math.hypot(ox, oy));
+        return (cos >= 0) ? "밀어치기" : "끌어치기";
     }
 }
