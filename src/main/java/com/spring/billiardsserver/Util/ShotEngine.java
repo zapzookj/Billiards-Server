@@ -49,8 +49,6 @@ public class ShotEngine {
     }
 
     private Plan directPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp, TableSpec t, int[] order) {
-        BallPos aim = geometry.ghostAim(cue, rA, t.ballR());
-
 //        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR()) || geometry.segmentHitsBall(aim, rB, opp, t.ballR())) {
 //            return null;
 //        }
@@ -58,6 +56,7 @@ public class ShotEngine {
         double angle = geometry.angleDeg(rA, cue, rB);
         double thick = geometry.thicknessFromDeflection(angle);
         double kiss = kissRisk(cue, rA, rB);
+        BallPos aim = geometry.aimWithThickness(cue, rA, rB, t.ballR(), thick);
 
         List<double[]> poly = new ArrayList<>();
         poly.add(new double[]{cue.x(), cue.y()});
@@ -93,17 +92,15 @@ public class ShotEngine {
         if (hit == null) return null;
         hit = geometry.clampToTable(hit, t);
 
+        // 두께 추정
+        double angle = geometry.angleDeg(rA, cue, hit);
+        double thick = geometry.thicknessFromDeflection(angle);
         // 첫 공 에임 포인트
-        BallPos aim = geometry.ghostAim(cue, rA, t.ballR());
+        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
         if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
         if (geometry.segmentHitsBall(rA, hit, opp, t.ballR())) return null;
         if (geometry.segmentHitsBall(hit, rB, opp, t.ballR())) return null;
-
-
-        // 두께 추정
-        double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessFromDeflection(angle);
 
         // 키스 위험 & 경로 길이
         double kiss = kissRisk(cue, rA, hit) * 0.8; // cushion route는 보통 키스 위험 조금 낮음

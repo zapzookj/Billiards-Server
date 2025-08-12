@@ -47,6 +47,33 @@ public class Geometry {
         return new BallPos(target.x() - ux*2*R, target.y() - uy*2*R);
     }
 
+    public BallPos aimWithThickness(BallPos cue, BallPos rA, BallPos towards, double R, double thickness) {
+        // 기본 고스트볼
+        BallPos base = ghostAim(cue, rA, R);
+
+        // rA 기준 단위벡터(입사: cue->rA, 출사: rA->towards)
+        double inX = cue.x() - rA.x(), inY = cue.y() - rA.y();
+        double outX = towards.x() - rA.x(), outY = towards.y() - rA.y();
+        double inN = Math.hypot(inX, inY); if (inN < 1e-9) inN = 1e-9;
+        double outN = Math.hypot(outX, outY); if (outN < 1e-9) outN = 1e-9;
+        inX /= inN;
+        inY /= inN;
+        outX /= outN;
+        outY /= outN;
+
+        // 입사 방향에 대한 좌/우 접선 벡터(수직)
+        double tX = -inY, tY = inX;
+
+        // 얇을수록 접선 방향 offset을 더 크게 (경험식)
+        double k = (0.5 - Math.abs(thickness - 0.5)) * 0.8 * R; // 최대 ~0.4R
+        // 출사 방향 기준으로 좌/우 선택: 입사->출사 (외적 부호)
+        double cross = inX * outY - inY * outX;
+        double sign = Math.signum(cross); // +면 한쪽, -면 반대쪽
+        double oX = tX * k * sign, oY = tY * k * sign;
+
+        return new BallPos(base.x() + oX, base.y() + oY);
+    }
+
     // 쿠션 목표 계산
     // 두 번째 목적구를 해당 벽에 대해 거울 대칭하여 원쿠션 목표점을 계산
     public BallPos mirror(BallPos p, String wall, TableSpec t){
