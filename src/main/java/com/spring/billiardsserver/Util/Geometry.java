@@ -57,6 +57,33 @@ public class Geometry {
         return min < k * t.ballR();
     }
 
+    public double angleBetween(double ax, double ay, double bx, double by){
+        double na = Math.hypot(ax, ay), nb = Math.hypot(bx, by);
+        if (na < 1e-9 || nb < 1e-9) return 0;
+        double c = clamp((ax*bx + ay*by)/(na*nb), -1.0, 1.0);
+        return Math.toDegrees(Math.acos(c));
+    }
+    public double crossZ(double ax, double ay, double bx, double by){
+        return ax*by - ay*bx; // +면 bx가 ax를 반시계로
+    }
+    public double[] rotateDeg(double dx, double dy, double deg){
+        double r = Math.toRadians(deg), cs = Math.cos(r), sn = Math.sin(r);
+        return new double[]{ dx*cs - dy*sn, dx*sn + dy*cs };
+    }
+
+    /** 벽 입사각(법선과의 각도) 0~90° */
+    public double incidenceDegToWall(double inx, double iny, String wall){
+        double nx=0, ny=0; // wall normal (테이블 안쪽을 +)
+        switch(wall){
+            case "left": nx=+1; ny=0; break;
+            case "right": nx=-1; ny=0; break;
+            case "bottom": nx=0; ny=+1; break;
+            case "top": nx=0; ny=-1; break;
+        }
+        double cos = clamp((inx*nx + iny*ny) / Math.max(1e-9, Math.hypot(inx,iny)), -1, 1);
+        return Math.toDegrees(Math.acos(cos));
+    }
+
     // 첫 목적구를 맞출 때 큐볼 중심이 어디를 지나야 하는지 에임 포인트 계산
     // 현재 구현은 두께(t) 를 이 포인트 계산엔 반영하지 않고, 설명/가이드용 수치로만 제공
     // TODO: 두께 t를 반영해 접선 방향으로 lateral offset을 주는 방식으로 aim 보정

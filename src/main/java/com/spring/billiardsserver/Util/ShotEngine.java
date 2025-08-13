@@ -17,6 +17,41 @@ public class ShotEngine {
     private final Geometry geometry;
     private static final List<String> WALLS = List.of("left", "right", "top", "bottom");
 
+    public static class SideSpec { String h; int amt; SideSpec(String h, int amt) {
+        this.h = h;
+        this.amt = amt;
+    } }
+
+    // 쿠션 상황에서 필요한 사이드팁 추정
+    private SideSpec sideForCushion(String wall,
+                                    double inx, double iny,       // 입사 벡터 (rA->hit 등)
+                                    double out0x, double out0y,   // 순수 반사 후 진행 벡터
+                                    double needx, double needy){  // 우리가 원하는 방향(다음 목표로 가는 벡터)
+        double deltaDeg = geometry.angleBetween(out0x, out0y, needx, needy);
+        if (deltaDeg < 1.0) return new SideSpec("none", 0);
+
+        double sign = Math.signum(geometry.crossZ(out0x, out0y, needx, needy)); // +: left 필요 경향
+        double inc = geometry.incidenceDegToWall(inx, iny, wall);               // 0~90
+        double effPerTip = 3.0 + 0.08 * inc; // 입사각 클수록 보정효과↑ (경험식 3~10°/tip)
+        int amount = (int)Math.round(Math.min(2.0, deltaDeg / effPerTip));
+
+        String h = (amount>0) ? ((sign>=0) ? "left" : "right") : "none";
+        return new SideSpec(h, amount);
+    }
+
+    // 다이렉트에서 얇은 커트인 경우 외사이드 권장
+    private SideSpec sideForDirect(BallPos cue, BallPos rA, BallPos rB, double thickness){
+        double ax = rA.x()-cue.x(), ay = rA.y()-cue.y();
+        double bx = rB.x()-rA.x(), by = rB.y()-rA.y();
+        double cutSign = Math.signum(geometry.crossZ(ax, ay, bx, by)); // +: 좌커트
+        if (thickness <= 0.35){
+            // 외사이드 = 커트 방향 반대
+            String h = (cutSign > 0) ? "right" : (cutSign < 0 ? "left" : "none");
+            return new SideSpec(h, "none".equals(h) ? 0 : 1);
+        }
+        return new SideSpec("none", 0);
+    }
+
     public PlanResponseDto calculate(PlanRequestDto requestDto) {
         TableSpec t = requestDto.tableSpec() == null ? TableSpec.defaultSpec() : requestDto.tableSpec();
 
@@ -89,10 +124,12 @@ public class ShotEngine {
         double distScore = 1.0 / (1.0 + geometry.dist(aim, rB)); // 첫 접촉 후 두 번째까지 짧을수록 유리
         double cushionPenalty = 0.1; // 직접은 쿠션 0개이므로 무의미
         double riskPenalty = kiss * 0.5; // 필요에 따라 가중치 튜닝
-
         double score = geometry.clamp(0.2 + 0.6 * distScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
 
-        Tip tip = tipFor(contact, List.of());
+        SideSpec side = sideForDirect(cue, rA, rB, thick);
+        double legAfter = geometry.dist(aim, rB);
+        Tip vtip = verticalTip(contact, legAfter, 0, kiss, thick);
+        Tip tip = new Tip(vtip.v(), side.h);
 
         return new Plan(
             "direct",
@@ -147,7 +184,13 @@ public class ShotEngine {
         List<double[]> poly = createPoly(cue, aim, hit, rB);
 
         // 팁(당점) 추천
-        Tip tip = tipFor(contact, List.of(wall));
+        double inx = hit.x() - rA.x(), iny = hit.y() - rA.y();
+        double[] out0 = geometry.reflectDir(inx, iny, wall);
+        double needx = rB.x() - hit.x(), needy = rB.y() - hit.y();
+        SideSpec side = sideForCushion(wall, inx, iny, out0[0], out0[1], needx, needy);
+        double legAfter = geometry.dist(hit, rB);
+        Tip vtip = verticalTip(contact, legAfter, 1, kiss, thick);
+        Tip tip = new Tip(vtip.v(), side.h);
 
         return new Plan(
             "oneC_" + wall,
@@ -218,7 +261,12 @@ public class ShotEngine {
             new double[]{rB.x(), rB.y()}
         );
 
-        Tip tip = tipFor(contact, List.of(wall, wall2));
+        // 팁(당점) 추천
+        double needx = hit2.x() - hit.x(), needy = hit2.y() - hit.y();
+        SideSpec side = sideForCushion(wall, inx, iny, out1[0], out1[1], needx, needy);
+        double legAfter = geometry.dist(hit2, rB);
+        Tip vtip = verticalTip(contact, legAfter, 2, kiss, thick);
+        Tip tip = new Tip(vtip.v(), side.h);
 
         return new Plan(
             "twoC_" + wall + "_" + wall2,
@@ -298,7 +346,12 @@ public class ShotEngine {
             new double[]{rB.x(), rB.y()}
         );
 
-        Tip tip = tipFor(contact, List.of(wall, wall2, wall3));
+        // 팁(당점) 추천
+        double needx = hit2.x() - hit.x(), needy = hit2.y() - hit.y();
+        SideSpec side = sideForCushion(wall, in1x, in1y, out1[0], out1[1], needx, needy);
+        double legAfter = geometry.dist(hit3, rB);
+        Tip vtip = verticalTip(contact, legAfter, 3, kiss, thick);
+        Tip tip = new Tip(vtip.v(), side.h);
 
         return new Plan(
             "threeC_" + wall + "_" + wall2 + "_" + wall3,
@@ -342,6 +395,7 @@ public class ShotEngine {
         double ix = rA.x() - cue.x(), iy = rA.y() - cue.y();
         double ox = toward.x() - rA.x(), oy = toward.y() - rA.y();
         double cos = (ix * ox + iy * oy) / Math.max(1e-9, Math.hypot(ix, iy) * Math.hypot(ox, oy));
+        if (Math.abs(cos) <= 0.15) return "중단";
         return (cos >= 0) ? "밀어치기" : "끌어치기";
     }
 
@@ -353,5 +407,75 @@ public class ShotEngine {
         if (left && !right)   h = "left";
         else if (right && !left) h = "right";
         return new Tip(v, h);
+    }
+
+    private Tip chooseSideForCushion(String contact, String wall,
+                                     double inx, double iny, // rA/hit... -> hit/next 로 들어오는 "입사" 방향
+                                     double out0x, double out0y, // 순수 반사 후 진행 벡터
+                                     double needx, double needy) // 우리가 향하고 싶은 벡터
+    {
+        double deltaDeg = geometry.angleBetween(out0x, out0y, needx, needy); // 0..180
+        if (deltaDeg < 1.0) {
+            return tipFor(contact, List.of(wall)); // 거의 보정 불필요
+        }
+
+        double sign = Math.signum(geometry.crossZ(out0x, out0y, needx, needy)); // +: 반시계로 더 틀어야 함
+
+        // 입사각 작을수록(비스듬) 사이드 효과↑
+        double inc = geometry.incidenceDegToWall(inx, iny, wall);   // 0(정면)~90(살짝 긁기)
+        double effPerTip = 3.0 + 0.08*inc; // 경험식: 3°~10°/tip 정도
+        int amount = (int)Math.round( Math.min(2.0, deltaDeg / effPerTip) );
+
+        String h = "none";
+        if (amount > 0){
+            // 좌/우 판정: 화면 y↑ 좌표계에서 crossZ 부호가 +면 반시계 회전 필요 → 'left'를 주면 반사 이후 궤도가 커지는 쪽으로 보정되는 경향
+            h = (sign >= 0) ? "left" : "right";
+        }
+        return new Tip( // 수직은 contact에서 파생, 여기선 h/amount만 결
+            ("끌어치기".equals(contact) || "draw".equalsIgnoreCase(contact)) ? "bottom" : "top",
+            h
+        );
+    }
+
+    /** 다이렉트에서 얇은 커트 시 외사이드 권장 */
+    private Tip chooseSideForDirect(String contact, BallPos cue, BallPos rA, BallPos rB, double thickness){
+        // 커트 방향 판정
+        double ax = rA.x() - cue.x(), ay = rA.y() - cue.y();
+        double bx = rB.x() - rA.x(), by = rB.y() - rA.y();
+        double cutSign = Math.signum(geometry.crossZ(ax, ay, bx, by)); // +면 좌커트(대략)
+        String h = "none";
+
+        if (thickness <= 0.35){
+            // 외사이드 = 커트 방향 반대쪽
+            h = (cutSign > 0) ? "right" : (cutSign < 0 ? "left" : "none");
+        }
+        return new Tip(
+            ("끌어치기".equals(contact) || "draw".equalsIgnoreCase(contact)) ? "bottom" : "top",
+            h
+        );
+    }
+
+    private Tip verticalTip(String contact3, double legAfterRA, int cushions, double kiss, double thickness){
+        // 기본: center 0팁
+        String v = "center"; int vAmt = 0;
+
+        if ("중단".equals(contact3)){
+            // 다음 구간이 길거나 쿠션이 있으면 자연구름 필요 → top
+            if (legAfterRA > 0.35 || cushions >= 1){
+                v = "top"; vAmt = (cushions>=2 || legAfterRA>0.8) ? 2 : 1;
+            } else if (kiss > 0.5){
+                v = "bottom"; vAmt = 1;
+            }
+        } else if ("밀어치기".equals(contact3)){
+            v = "top";
+            vAmt = (cushions>=2 || legAfterRA>0.6) ? 2 : 1;
+            // 아주 두껍고 짧으면 center도 허용
+            if (thickness >= 0.65 && legAfterRA < 0.25){ v="center"; vAmt=0; }
+        } else { // 끌어치기
+            v = "bottom";
+            vAmt = (kiss>0.5 || legAfterRA<0.25) ? 2 : 1;
+            if (thickness <= 0.30 && legAfterRA > 0.5) vAmt = 1;
+        }
+        return new Tip(v, "none");
     }
 }
