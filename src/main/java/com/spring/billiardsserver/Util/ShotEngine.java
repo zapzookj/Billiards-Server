@@ -92,11 +92,13 @@ public class ShotEngine {
 
         double score = geometry.clamp(0.2 + 0.6 * distScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
 
+        Tip tip = tipFor(contact, List.of());
+
         return new Plan(
             "direct",
             List.of("red" + order[0], "red" + order[1]),
             thick,
-            new Tip("top", "none", 1),
+            tip,
             speed,
             contact,
             List.of(),
@@ -145,7 +147,7 @@ public class ShotEngine {
         List<double[]> poly = createPoly(cue, aim, hit, rB);
 
         // 팁(당점) 추천
-        Tip tip = tipForWall(wall);
+        Tip tip = tipFor(contact, List.of(wall));
 
         return new Plan(
             "oneC_" + wall,
@@ -216,7 +218,7 @@ public class ShotEngine {
             new double[]{rB.x(), rB.y()}
         );
 
-        Tip tip = tipForWall(wall);
+        Tip tip = tipFor(contact, List.of(wall, wall2));
 
         return new Plan(
             "twoC_" + wall + "_" + wall2,
@@ -296,7 +298,7 @@ public class ShotEngine {
             new double[]{rB.x(), rB.y()}
         );
 
-        Tip tip = tipForWall(wall);
+        Tip tip = tipFor(contact, List.of(wall, wall2, wall3));
 
         return new Plan(
             "threeC_" + wall + "_" + wall2 + "_" + wall3,
@@ -312,17 +314,6 @@ public class ShotEngine {
             score,
             "쓰리쿠션(" + wall + ", " + wall2 + ", " + wall3 + ")"
         );
-    }
-
-    private Tip tipForWall(String wall) {
-        // 단순 매핑
-        return switch (wall) {
-            case "left" -> new Tip("top", "left", 1);
-            case "right" -> new Tip("top", "right", 1);
-            case "top" -> new Tip("top", "none", 1);
-            case "bottom" -> new Tip("top", "none", 1);
-            default -> new Tip("top", "none", 1);
-        };
     }
 
     private double kissRisk(BallPos cue, BallPos rA, BallPos next) {
@@ -352,5 +343,15 @@ public class ShotEngine {
         double ox = toward.x() - rA.x(), oy = toward.y() - rA.y();
         double cos = (ix * ox + iy * oy) / Math.max(1e-9, Math.hypot(ix, iy) * Math.hypot(ox, oy));
         return (cos >= 0) ? "밀어치기" : "끌어치기";
+    }
+
+    private Tip tipFor(String contact, List<String> walls) {
+        String v = ("끌어치기".equals(contact) || "draw".equalsIgnoreCase(contact)) ? "bottom" : "top";
+        String h = "none";
+        boolean left = walls.contains("left");
+        boolean right= walls.contains("right");
+        if (left && !right)   h = "left";
+        else if (right && !left) h = "right";
+        return new Tip(v, h);
     }
 }
