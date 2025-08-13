@@ -36,6 +36,27 @@ public class Geometry {
         return new BallPos(a.x() - b.x(), a.y() - b.y());
     }
 
+    public double leftX(TableSpec t) { return t.ballR(); }
+    public double rightX(TableSpec t) { return t.w() - t.ballR(); }
+    public double bottomY(TableSpec t) { return t.ballR(); }
+    public double topY(TableSpec t) { return t.h() - t.ballR(); }
+
+    public boolean nearCorner(BallPos p, TableSpec t, double k) {
+        double lx = leftX(t), rx = rightX(t),
+               by = bottomY(t), ty = topY(t);
+        double[][] corners = {
+            {lx, by}, {lx, ty},
+            {rx, by}, {rx, ty}
+        };
+        double min = 1e9;
+        for (double[] corner : corners) {
+            double dx = p.x() - corner[0],
+                   dy = p.y() - corner[1];
+            min = Math.min(min, Math.hypot(dx, dy));
+        }
+        return min < k * t.ballR();
+    }
+
     // 첫 목적구를 맞출 때 큐볼 중심이 어디를 지나야 하는지 에임 포인트 계산
     // 현재 구현은 두께(t) 를 이 포인트 계산엔 반영하지 않고, 설명/가이드용 수치로만 제공
     // TODO: 두께 t를 반영해 접선 방향으로 lateral offset을 주는 방식으로 aim 보정
@@ -89,27 +110,30 @@ public class Geometry {
     // 쿠션 히트 포인트 산출
     public BallPos lineToWallIntersection(BallPos from, BallPos to, String wall, TableSpec t){
         double x1=from.x(), y1=from.y(), x2=to.x(), y2=to.y();
-        double dx = x2-x1, dy = y2-y1;
-        double tParam;
-        switch (wall){
-            case "left":   // x=0
-                if (Math.abs(dx) < 1e-9) return null;
-                tParam = (0 - x1)/dx;
-                return new BallPos(0, y1 + tParam*dy);
-            case "right":  // x=W
-                if (Math.abs(dx) < 1e-9) return null;
-                tParam = (t.w() - x1)/dx;
-                return new BallPos(t.w(), y1 + tParam*dy);
-            case "bottom": // y=0
-                if (Math.abs(dy) < 1e-9) return null;
-                tParam = (0 - y1)/dy;
-                return new BallPos(x1 + tParam*dx, 0);
-            case "top":    // y=H
-                if (Math.abs(dy) < 1e-9) return null;
-                tParam = (t.h() - y1)/dy;
-                return new BallPos(x1 + tParam*dx, t.h());
-            default:
-                return null;
+        double dx=x2-x1, dy=y2-y1;
+        double tParam, xi, yi;
+        switch(wall){
+            case "left":
+                if (Math.abs(dx)<1e-9) return null;
+                tParam=(leftX(t)-x1)/dx; if (tParam<=1e-8) return null;
+                yi=y1+tParam*dy; if (yi<bottomY(t) || yi>topY(t)) return null;
+                return new BallPos(leftX(t), yi);
+            case "right":
+                if (Math.abs(dx)<1e-9) return null;
+                tParam=(rightX(t)-x1)/dx; if (tParam<=1e-8) return null;
+                yi=y1+tParam*dy; if (yi<bottomY(t) || yi>topY(t)) return null;
+                return new BallPos(rightX(t), yi);
+            case "bottom":
+                if (Math.abs(dy)<1e-9) return null;
+                tParam=(bottomY(t)-y1)/dy; if (tParam<=1e-8) return null;
+                xi=x1+tParam*dx; if (xi<leftX(t) || xi>rightX(t)) return null;
+                return new BallPos(xi, bottomY(t));
+            case "top":
+                if (Math.abs(dy)<1e-9) return null;
+                tParam=(topY(t)-y1)/dy; if (tParam<=1e-8) return null;
+                xi=x1+tParam*dx; if (xi<leftX(t) || xi>rightX(t)) return null;
+                return new BallPos(xi, topY(t));
+            default: return null;
         }
     }
 
@@ -164,5 +188,32 @@ public class Geometry {
             case "top","bottom" -> new double[]{dx, -dy};
             default -> new double[]{dx, dy};
         };
+    }
+
+    public static class WallHit {
+        public final String wall; public final BallPos p;
+        public WallHit(String w, BallPos p){ this.wall=w; this.p=p; }
+    }
+
+    /** start에서 (dx,dy) 방향으로 가장 먼저 맞는 벽 탐색(중심레일 기준). */
+    public WallHit rayCastNext(BallPos start, double dx, double dy, TableSpec t){
+        double INF=1e18, best=INF; BallPos bestP=null; String bestW=null;
+        if (Math.abs(dx)>1e-9){
+            double tp=(leftX(t)-start.x())/dx;    if (tp>1e-8){ double y=start.y()+tp*dy; if (y>=bottomY(t)&&y<=topY(t)){ if (tp<best){ best=tp; bestP=new BallPos(leftX(t),y); bestW="left"; }}}
+            tp=(rightX(t)-start.x())/dx;          if (tp>1e-8){ double y=start.y()+tp*dy; if (y>=bottomY(t)&&y<=topY(t)){ if (tp<best){ best=tp; bestP=new BallPos(rightX(t),y); bestW="right"; }}}
+        }
+        if (Math.abs(dy)>1e-9){
+            double tp=(bottomY(t)-start.y())/dy;  if (tp>1e-8){ double x=start.x()+tp*dx; if (x>=leftX(t)&&x<=rightX(t)){ if (tp<best){ best=tp; bestP=new BallPos(x,bottomY(t)); bestW="bottom"; }}}
+            tp=(topY(t)-start.y())/dy;            if (tp>1e-8){ double x=start.x()+tp*dx; if (x>=leftX(t)&&x<=rightX(t)){ if (tp<best){ best=tp; bestP=new BallPos(x,topY(t)); bestW="top"; }}}
+        }
+        if (bestP==null) return null;
+        if (nearCorner(bestP, t, 4.0)) return null; // 코너 4R 이내는 제거
+        return new WallHit(bestW, bestP);
+    }
+
+    public double thicknessContinuous(double angleDeg) {
+        double s = Math.sin(Math.toRadians(angleDeg));
+        double t = 1.0 - s;
+        return clamp(t, 0.18, 0.92);
     }
 }

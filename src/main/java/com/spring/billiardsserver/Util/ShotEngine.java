@@ -70,7 +70,7 @@ public class ShotEngine {
 
     private Plan directPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp, TableSpec t, int[] order) {
         double angle = geometry.angleDeg(rA, cue, rB);
-        double thick = geometry.thicknessFromDeflection(angle);
+        double thick = geometry.thicknessContinuous(angle);
         double kiss = kissRisk(cue, rA, rB);
         BallPos aim = geometry.aimWithThickness(cue, rA, rB, t.ballR(), thick);
         double pathLen = geometry.dist(cue, aim) + geometry.dist(aim, rB);
@@ -116,9 +116,11 @@ public class ShotEngine {
         if (hit == null) return null;
         hit = geometry.clampToTable(hit, t);
 
+        if (geometry.nearCorner(hit, t, 4.0)) return null;
+
         // 두께 추정
         double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessFromDeflection(angle);
+        double thick = geometry.thicknessContinuous(angle);
         // 첫 공 에임 포인트
         BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
@@ -163,20 +165,30 @@ public class ShotEngine {
 
     private Plan twoCushionPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp,
                                 TableSpec t, int[] order, String wall, String wall2) {
-        BallPos m2 = geometry.mirror(rB, wall2, t);
-        BallPos m12 = geometry.mirror(m2, wall, t);
-        BallPos hit = geometry.lineToWallIntersection(rA, m12, wall, t);
-        if (hit == null) return null;
-        hit = geometry.clampToTable(hit, t);
+//        BallPos m2 = geometry.mirror(rB, wall2, t);
+//        BallPos m12 = geometry.mirror(m2, wall, t);
+//        BallPos hit = geometry.lineToWallIntersection(rA, m12, wall, t);
+//        if (hit == null || geometry.nearCorner(hit, t, 4.0)) return null;
+//        hit = geometry.clampToTable(hit, t);
+//
+//        double dir1x = m2.x() - hit.x();
+//        double dir1y = m2.y() - hit.y();
+//        BallPos hit2 = geometry.nextWallHit(hit, dir1x, dir1y, wall2, t);
+//        if (hit2 == null) return null;
+//        hit2 = geometry.clampToTable(hit2, t);
 
-        double dir1x = m2.x() - hit.x();
-        double dir1y = m2.y() - hit.y();
-        BallPos hit2 = geometry.nextWallHit(hit, dir1x, dir1y, wall2, t);
-        if (hit2 == null) return null;
-        hit2 = geometry.clampToTable(hit2, t);
+        BallPos hit = geometry.lineToWallIntersection(rA, geometry.mirror(rB, wall2, t), wall, t);
+        if (hit==null || geometry.nearCorner(hit, t, 4.0)) return null;
+
+        // 입사 dir( rA -> hit )을 w1에 대해 반사 → 실제 다음 벽 탐색
+        double inx = hit.x() - rA.x(), iny = hit.y() - rA.y();
+        double[] out1 = geometry.reflectDir(inx, iny, wall);
+        Geometry.WallHit h2 = geometry.rayCastNext(hit, out1[0], out1[1], t);
+        if (h2==null || !h2.wall.equals(wall2)) return null;
+        BallPos hit2 = h2.p;
 
         double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessFromDeflection(angle);
+        double thick = geometry.thicknessContinuous(angle);
         BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
         if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
@@ -224,25 +236,38 @@ public class ShotEngine {
 
     private Plan threeCushionPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp,
                                   TableSpec t, int[] order, String wall, String wall2, String wall3) {
-        BallPos m3 = geometry.mirror(rB, wall3, t);
-        BallPos m23 = geometry.mirror(m3, wall2, t);
-        BallPos m123 = geometry.mirror(m23, wall, t);
-        BallPos hit = geometry.lineToWallIntersection(rA, m123, wall, t);
-        if (hit == null) return null;
-        hit = geometry.clampToTable(hit, t);
+//        BallPos m3 = geometry.mirror(rB, wall3, t);
+//        BallPos m23 = geometry.mirror(m3, wall2, t);
+//        BallPos m123 = geometry.mirror(m23, wall, t);
+//        BallPos hit = geometry.lineToWallIntersection(rA, m123, wall, t);
+//        if (hit == null) return null;
+//        hit = geometry.clampToTable(hit, t);
+//
+//        double[] d1 = geometry.reflectDir(m23.x() - hit.x(), m23.y() - hit.y(), wall);
+//        BallPos hit2 = geometry.nextWallHit(hit, d1[0], d1[1], wall2, t);
+//        if (hit2 == null) return null;
+//        hit2 = geometry.clampToTable(hit2, t);
+//
+//        double[] d2 = geometry.reflectDir(m3.x() - hit2.x(), m3.y() - hit2.y(), wall2);
+//        BallPos hit3 = geometry.nextWallHit(hit2, d2[0], d2[1], wall3, t);
+//        if (hit3 == null) return null;
+//        hit3 = geometry.clampToTable(hit3, t);
+        BallPos hit = geometry.lineToWallIntersection(rA, geometry.mirror( geometry.mirror(rB, wall3, t), wall2, t), wall, t);
+        if (hit==null || geometry.nearCorner(hit, t, 4.0)) return null;
 
-        double[] d1 = geometry.reflectDir(m23.x() - hit.x(), m23.y() - hit.y(), wall);
-        BallPos hit2 = geometry.nextWallHit(hit, d1[0], d1[1], wall2, t);
-        if (hit2 == null) return null;
-        hit2 = geometry.clampToTable(hit2, t);
-
-        double[] d2 = geometry.reflectDir(m3.x() - hit2.x(), m3.y() - hit2.y(), wall2);
-        BallPos hit3 = geometry.nextWallHit(hit2, d2[0], d2[1], wall3, t);
-        if (hit3 == null) return null;
-        hit3 = geometry.clampToTable(hit3, t);
+        // 다음
+        double in1x = hit.x()-rA.x(), in1y = hit.y()-rA.y();
+        double[] out1 = geometry.reflectDir(in1x, in1y, wall);
+        Geometry.WallHit h2 = geometry.rayCastNext(hit, out1[0], out1[1], t);
+        if (h2==null || !h2.wall.equals(wall2)) return null;
+        double in2x = h2.p.x()-hit.x(), in2y = h2.p.y()-hit.y();
+        double[] out2 = geometry.reflectDir(in2x, in2y, wall2);
+        Geometry.WallHit h3 = geometry.rayCastNext(h2.p, out2[0], out2[1], t);
+        if (h3==null || !h3.wall.equals(wall3)) return null;
+        BallPos hit2 = h2.p, hit3 = h3.p;
 
         double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessFromDeflection(angle);
+        double thick = geometry.thicknessContinuous(angle);
         BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
         if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
