@@ -1,0 +1,13 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: Billiards-Server
+
+openai:
+  apiKey: ${OPENAI_API_KEY}
+  baseUrl: https://api.openai.com
+  model: gpt-4.1
+  temperature: 1
+  timeoutMillis: 3000000000
