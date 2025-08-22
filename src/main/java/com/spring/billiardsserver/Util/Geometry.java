@@ -41,6 +41,76 @@ public class Geometry {
     public double bottomY(TableSpec t) { return t.ballR(); }
     public double topY(TableSpec t) { return t.h() - t.ballR(); }
 
+    // 속도 문자열을 수치로 (쿠션 보정용 간단 근사)
+    public double speedCode(String speed){
+        switch (speed){
+            case "hard": return 1.0;
+            case "medium": return 0.5;
+            default: return 0.2; // soft
+        }
+    }
+
+    // 단위벡터
+    public double[] unit(double x, double y){
+        double n = Math.hypot(x,y); if (n<1e-9) return new double[]{0,0};
+        return new double[]{x/n, y/n};
+    }
+
+    // 벡터를 각도로
+    public double toDeg(double x, double y){
+        return Math.toDegrees(Math.atan2(y, x));
+    }
+
+    // 각도를 벡터로
+    public double[] fromDeg(double deg){
+        double r = Math.toRadians(deg);
+        return new double[]{Math.cos(r), Math.sin(r)};
+    }
+
+    // (dx,dy)의 테이블 벽에 대한 이상반사 결과의 각(deg)
+    public double mirrorAngleDeg(double dx, double dy, String wall){
+        double[] v = reflectDir(dx,dy,wall);
+        return toDeg(v[0], v[1]);
+    }
+
+    // 사이드 부호 (+left, -right, none=0)
+    public int sideSign(String h){
+        if ("left".equalsIgnoreCase(h)) return +1;
+        if ("right".equalsIgnoreCase(h)) return -1;
+        return 0;
+    }
+
+    // 수직 팁을 구름비율로 근사 (top=+1, center=0, bottom=-1)
+    public double rollRatio(String v){
+        if ("top".equalsIgnoreCase(v)) return +1.0;
+        if ("bottom".equalsIgnoreCase(v)) return -1.0;
+        return 0.0;
+    }
+
+    /** 쿠션 반사(각도) 보정: PhysicsParams 반영 버전.
+     * in: rA->hit 입사벡터
+     * wall: 쿠션
+     * tip: 수직/수평 팁
+     * speedCode: 0.2/0.5/1.0 근사
+     * incidenceDeg: 입사각(법선 기준 0~90)
+     * return: 보정 반영 후 "단위 진행 벡터"
+     */
+    public double[] reflectWithParams(double inx, double iny, String wall,
+                                      String tipV, String tipH,
+                                      double speedCode,
+                                      double incidenceDeg,
+                                      com.spring.billiardsserver.domain.PhysicsParams P){
+        // 이상반사 각
+        double baseDeg = mirrorAngleDeg(inx, iny, wall);
+        // 보정항
+        double fInc = 1.0 + P.getKInc() * incidenceDeg; // 입사각 영향
+        double dSide = P.getKSide() * sideSign(tipH) * fInc; // 사이드
+        double dSpeed= P.getKSpeed() * speedCode;
+        double dRoll = P.getKRoll()  * rollRatio(tipV);
+        double deg = baseDeg + P.getK0() + dSide + dSpeed + dRoll;
+        return fromDeg(deg);
+    }
+
     public boolean nearCorner(BallPos p, TableSpec t, double k) {
         double lx = leftX(t), rx = rightX(t),
                by = bottomY(t), ty = topY(t);

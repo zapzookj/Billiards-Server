@@ -15,7 +15,16 @@ import java.util.List;
 public class ShotEngine {
 
     private final Geometry geometry;
+    private PhysicsParams phys = PhysicsParams.defaults();
     private static final List<String> WALLS = List.of("left", "right", "top", "bottom");
+    // 몬테카를로 지터(현실 오차 근사)
+    private static final double AIM_DEG_JITTER = 0.3;    // 에임 각도 ±0.3°
+    private static final double SPEED_JITTER   = 0.05;   // 속도 ±5%
+    private static final double TIP_JITTER     = 0.5;    // 수평팁 ±0.5(없으면 0), 수직은 모드 고정
+
+    // 충돌 후 동시 추적 시간
+    private static final double KISS_SIM_TIME = 0.8;     // seconds 근사
+    private static final double STEP = 0.01;             // 테이블 단위 기준 0.01 ~ 0.02
 
     public static class SideSpec { String h; int amt; SideSpec(String h, int amt) {
         this.h = h;
@@ -58,6 +67,7 @@ public class ShotEngine {
         BallPos cue = requestDto.balls().cue();
         BallPos opp = requestDto.balls().opp();
         List<BallPos> reds = requestDto.balls().reds();
+        reds.sort(Comparator.comparingDouble(r -> geometry.dist(cue, r))); // 가까운 순서로 정렬
 
         List<Plan> candidates = new ArrayList<>();
         int[][] orders = new int[][]{{0, 1}, {1, 0}};
@@ -104,32 +114,94 @@ public class ShotEngine {
     }
 
     private Plan directPlan(BallPos cue, BallPos rA, BallPos rB, BallPos opp, TableSpec t, int[] order) {
-        double angle = geometry.angleDeg(rA, cue, rB);
-        double thick = geometry.thicknessContinuous(angle);
-        double kiss = kissRisk(cue, rA, rB);
+//        double angle = geometry.angleDeg(rA, cue, rB);
+//        double thick = geometry.thicknessContinuous(angle);
+//        double kiss = kissRisk(cue, rA, rB);
+//        BallPos aim = geometry.aimWithThickness(cue, rA, rB, t.ballR(), thick);
+//        double pathLen = geometry.dist(cue, aim) + geometry.dist(aim, rB);
+//        String speed = speedFromPathLen(pathLen);
+//        String contact = contactStyle(cue, rA, rB);
+//
+//        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR()) || geometry.segmentHitsBall(aim, rB, opp, t.ballR())) {
+//            return null;
+//        }
+//
+//        List<double[]> poly = new ArrayList<>();
+//        poly.add(new double[]{cue.x(), cue.y()});
+//        poly.add(new double[]{aim.x(), aim.y()});
+//        poly.add(new double[]{rB.x(), rB.y()});
+//
+//        double distScore = 1.0 / (1.0 + geometry.dist(aim, rB)); // 첫 접촉 후 두 번째까지 짧을수록 유리
+//        double cushionPenalty = 0.1; // 직접은 쿠션 0개이므로 무의미
+//        double riskPenalty = kiss * 0.5; // 필요에 따라 가중치 튜닝
+//        double score = geometry.clamp(0.2 + 0.6 * distScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
+//
+//        SideSpec side = sideForDirect(cue, rA, rB, thick);
+//        double legAfter = geometry.dist(aim, rB);
+//        Tip vtip = verticalTip(contact, legAfter, 0, kiss, thick);
+//        Tip tip = new Tip(vtip.v(), side.h);
+//
+//        return new Plan(
+//            "direct",
+//            List.of("red" + order[0], "red" + order[1]),
+//            thick,
+//            tip,
+//            speed,
+//            contact,
+//            List.of(),
+//            aim,
+//            poly,
+//            new Risk(kiss, 0.0),
+//            score,
+//            "direct 공략"
+//        );
+        // 원하는 출구 방향: rA -> rB
+        double wx = rB.x()-rA.x(), wy=rB.y()-rA.y();
+        ImpactChoice ic = solveImpactForDirection(cue, rA, wx, wy);
+        double thick = geometry.clamp(ic.thickness, 0.20, 0.90);
+
+        // 에임 포인트(두께 반영)
         BallPos aim = geometry.aimWithThickness(cue, rA, rB, t.ballR(), thick);
-        double pathLen = geometry.dist(cue, aim) + geometry.dist(aim, rB);
-        String speed = speedFromPathLen(pathLen);
-        String contact = contactStyle(cue, rA, rB);
 
-        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR()) || geometry.segmentHitsBall(aim, rB, opp, t.ballR())) {
-            return null;
-        }
+        // 간섭 제거
+        if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
+        if (geometry.segmentHitsBall(aim, rB, opp, t.ballR())) return null;
 
+        // polyLine 구성
         List<double[]> poly = new ArrayList<>();
         poly.add(new double[]{cue.x(), cue.y()});
         poly.add(new double[]{aim.x(), aim.y()});
         poly.add(new double[]{rB.x(), rB.y()});
 
-        double distScore = 1.0 / (1.0 + geometry.dist(aim, rB)); // 첫 접촉 후 두 번째까지 짧을수록 유리
-        double cushionPenalty = 0.1; // 직접은 쿠션 0개이므로 무의미
-        double riskPenalty = kiss * 0.5; // 필요에 따라 가중치 튜닝
-        double score = geometry.clamp(0.2 + 0.6 * distScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
+        // 출구 방향 단위벡터(간단)
+        double[] inU = geometry.unit(rA.x()-cue.x(), rA.y()-cue.y());
+        double[] outU= geometry.unit(wx, wy);
+        // 1적구(적구) 진행방향(간단 근사: 접선 방향)
+        double[] objU= new double[]{-inU[1], +inU[0]};
 
-        SideSpec side = sideForDirect(cue, rA, rB, thick);
+        // 키스 위험 (동시 추적 근사)
+        double kiss = kissRiskSim(cue, rA, outU, objU, 1.0);
+
+        // 속도/컨택트/팁
+        String speed = "soft"; // direct 얇게면 보통 작은/중간
         double legAfter = geometry.dist(aim, rB);
-        Tip vtip = verticalTip(contact, legAfter, 0, kiss, thick);
-        Tip tip = new Tip(vtip.v(), side.h);
+        Tip vtip = verticalTip(ic.contact, legAfter, 0, kiss, thick);
+        // 얇은 커트면 외사이드 1팁 권고
+        String side = (thick<=0.35) ? ( geometry.crossZ(rA.x()-cue.x(), rA.y()-cue.y(), rB.x()-rA.x(), rB.y()-rA.y())>0 ? "right":"left") : "none";
+        Tip tip = new Tip(vtip.v(), side);
+
+        // 성공률 (이전 휴리스틱 점수 제거)
+        double succProb = monteCarloSuccess(
+            new Plan("direct", List.of("red"+order[0],"red"+order[1]), thick, tip, speed, ic.contact, List.of(), aim, poly, new Risk(kiss, 0.0), 0.0, "direct"),
+            cue, rA, rB
+        );
+
+        // 단순성 보너스(가까운 적구 먼저면 +0.05)
+        double simplicity = 0.0;
+        double dA = geometry.dist(cue, rA), dB = geometry.dist(cue, rB);
+        if (dA < dB) simplicity += 0.05;
+
+        double score = geometry.clamp(succProb + simplicity - 0.15*kiss, 0.0, 1.0);
 
         return new Plan(
             "direct",
@@ -137,13 +209,13 @@ public class ShotEngine {
             thick,
             tip,
             speed,
-            contact,
+            ic.contact,
             List.of(),
             aim,
             poly,
             new Risk(kiss, 0.0),
             score,
-            "direct 공략"
+            "direct(역산 두께, 단순성 보정)"
         );
     }
 
@@ -157,11 +229,15 @@ public class ShotEngine {
 
         if (geometry.nearCorner(hit, t, 4.0)) return null;
 
-        // 두께 추정
-        double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessContinuous(angle);
-        // 첫 공 에임 포인트
-        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+//        // 두께 추정
+//        double angle = geometry.angleDeg(rA, cue, hit);
+//        double thick = geometry.thicknessContinuous(angle);
+//        // 첫 공 에임 포인트
+//        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+        double wx = hit.x()-rA.x(), wy=hit.y()-rA.y();
+        ImpactChoice ic = solveImpactForDirection(cue, rA, wx, wy);
+        double thick = geometry.clamp(ic.thickness, 0.20, 0.90);
+        BallPos aim  = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
         if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
         if (geometry.segmentHitsBall(rA, hit, opp, t.ballR())) return null;
@@ -175,22 +251,31 @@ public class ShotEngine {
         String contact = contactStyle(cue, rA, hit);
 
         // 스코어링
-        double lenScore = 1.0 / (1.0 + pathLen);
-        double cushionPenalty = 0.0;
-        double riskPenalty = 0.5 * kiss + 0.3 * oppTouch;
 
-        double score = geometry.clamp(0.25 + 0.55 * lenScore + 0.20 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
+
 
         List<double[]> poly = createPoly(cue, aim, hit, rB);
 
         // 팁(당점) 추천
         double inx = hit.x() - rA.x(), iny = hit.y() - rA.y();
-        double[] out0 = geometry.reflectDir(inx, iny, wall);
+        double incidenceDeg = geometry.incidenceDegToWall(inx, iny, wall);
+        double[] out0 = geometry.reflectWithParams(
+            inx, iny, wall,
+            ic.tip.v(), /*수직팁*/ "none", // 수평팁은 후술 sideForCushion로 설정
+            geometry.speedCode(speed), incidenceDeg, phys
+        );
         double needx = rB.x() - hit.x(), needy = rB.y() - hit.y();
         SideSpec side = sideForCushion(wall, inx, iny, out0[0], out0[1], needx, needy);
         double legAfter = geometry.dist(hit, rB);
         Tip vtip = verticalTip(contact, legAfter, 1, kiss, thick);
         Tip tip = new Tip(vtip.v(), side.h);
+
+        double succProb = monteCarloSuccess(
+            new Plan("...", List.of("red"+order[0],"red"+order[1]), thick, tip, speed, ic.contact,
+                List.of(wall), aim, poly, new Risk(kiss, 0.0), 0.0, "notes"),
+            cue, rA, rB
+        );
+        double score = geometry.clamp(succProb - 0.15*kiss, 0.0, 1.0);
 
         return new Plan(
             "oneC_" + wall,
@@ -232,9 +317,13 @@ public class ShotEngine {
         if (h2==null || !h2.wall.equals(wall2)) return null;
         BallPos hit2 = h2.p;
 
-        double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessContinuous(angle);
-        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+//        double angle = geometry.angleDeg(rA, cue, hit);
+//        double thick = geometry.thicknessContinuous(angle);
+//        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+        double wx = hit.x()-rA.x(), wy=hit.y()-rA.y();
+        ImpactChoice ic = solveImpactForDirection(cue, rA, wx, wy);
+        double thick = geometry.clamp(ic.thickness, 0.20, 0.90);
+        BallPos aim  = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
         if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
         if (geometry.segmentHitsBall(rA, hit, opp, t.ballR())) return null;
@@ -247,11 +336,6 @@ public class ShotEngine {
         String speed = speedFromPathLen(pathLen);
 
         String contact = contactStyle(cue, rA, hit);
-
-        double lenScore = 1.0 / (1.0 + pathLen);
-        double cushionPenalty = 0.0;
-        double riskPenalty = 0.5 * kiss + 0.3 * oppTouch;
-        double score = geometry.clamp(0.3 + 0.5 * lenScore + 0.2 * (1.0 - riskPenalty) - cushionPenalty, 0.0, 1.0);
 
         List<double[]> poly = List.of(
             new double[]{cue.x(), cue.y()},
@@ -267,6 +351,13 @@ public class ShotEngine {
         double legAfter = geometry.dist(hit2, rB);
         Tip vtip = verticalTip(contact, legAfter, 2, kiss, thick);
         Tip tip = new Tip(vtip.v(), side.h);
+
+        double succProb = monteCarloSuccess(
+            new Plan("...", List.of("red"+order[0],"red"+order[1]), thick, tip, speed, ic.contact,
+                List.of(wall, wall2), aim, poly, new Risk(kiss, 0.0), 0.0, "notes"),
+            cue, rA, rB
+        );
+        double score = geometry.clamp(succProb - 0.15*kiss, 0.0, 1.0);
 
         return new Plan(
             "twoC_" + wall + "_" + wall2,
@@ -316,9 +407,13 @@ public class ShotEngine {
         if (h3==null || !h3.wall.equals(wall3)) return null;
         BallPos hit2 = h2.p, hit3 = h3.p;
 
-        double angle = geometry.angleDeg(rA, cue, hit);
-        double thick = geometry.thicknessContinuous(angle);
-        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+//        double angle = geometry.angleDeg(rA, cue, hit);
+//        double thick = geometry.thicknessContinuous(angle);
+//        BallPos aim = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
+        double wx = hit.x()-rA.x(), wy=hit.y()-rA.y();
+        ImpactChoice ic = solveImpactForDirection(cue, rA, wx, wy);
+        double thick = geometry.clamp(ic.thickness, 0.20, 0.90);
+        BallPos aim  = geometry.aimWithThickness(cue, rA, hit, t.ballR(), thick);
 
         if (geometry.segmentHitsBall(cue, aim, opp, t.ballR())) return null;
         if (geometry.segmentHitsBall(rA, hit, opp, t.ballR())) return null;
@@ -478,4 +573,152 @@ public class ShotEngine {
         }
         return new Tip(v, "none");
     }
+
+    /** 간단 역산: rA에서 wantDir 방향으로 큐볼이 나가도록 thickness/tip/contact를 찾는다. */
+    private ImpactChoice solveImpactForDirection(BallPos cue, BallPos rA, double wantX, double wantY){
+        // 후보 수직팁(작게)
+        Tip[] vTips = new Tip[]{
+            new Tip("bottom","none"),
+            new Tip("center","none"),
+            new Tip("top","none")
+        };
+        String[] contacts = new String[]{"끌어치기","중단","밀어치기"};
+
+        double[] wantU = geometry.unit(wantX, wantY);
+        ImpactChoice best = null;
+
+        // 1D 탐색 (thickness 0.2~0.9)
+        for (String contact: contacts){
+            double lo=0.20, hi=0.90;
+            for (int it=0; it<12; it++){
+                double t1 = lo + (hi-lo)*0.382, t2 = lo + (hi-lo)*0.618;
+                double e1 = impactError(cue, rA, t1, contact, vTips, wantU);
+                double e2 = impactError(cue, rA, t2, contact, vTips, wantU);
+                if (e1 < e2) hi=t2; else lo=t1;
+            }
+            double t = 0.5*(lo+hi);
+
+            // 최종 수직팁 선택
+            Tip chosen = argminTip(cue, rA, t, contact, vTips, wantU);
+            double err = impactError(cue, rA, t, contact, new Tip[]{chosen}, wantU);
+
+            if (best==null || err<best.err){
+                best = new ImpactChoice(t, chosen, contact, err);
+            }
+        }
+        return best;
+    }
+
+    private static class ImpactChoice {
+        final double thickness; final Tip tip; final String contact; final double err;
+        ImpactChoice(double t, Tip tip, String contact, double err){
+            this.thickness=t; this.tip=tip; this.contact=contact; this.err=err;
+        }
+    }
+
+    /** 두께/팁/컨택트로 출구 벡터를 근사하고 wantU와 각도오차(deg)를 반환 */
+    private double impactError(BallPos cue, BallPos rA, double thickness,
+                               String contact, Tip[] vTips, double[] wantU){
+        double worst = 999;
+        for (Tip vt: vTips){
+            // 간단 모델: contact 모드에 따른 출구각 근사
+            // - 중단: 90° 법칙에 가깝게
+            // - 밀어: 90°보다 크게(목표 방향 쪽), 끌어: 90°보다 작게
+            // - 두께가 얇을수록 출구각은 wantDir 쪽으로 더 가까워지도록
+            double base = 90.0;
+            if ("밀어치기".equals(contact)) base += 15.0;
+            else if ("끌어치기".equals(contact)) base -= 15.0;
+
+            // 두께 영향(얇을수록 더 크게 보정)
+            double thin = (0.5 - Math.abs(thickness-0.5)); // 0~0.5
+            double adjust = thin * 20.0;                   // 최대 ±20도 근사
+            double outDegFromIn = base + ("밀어치기".equals(contact) ? adjust : -adjust);
+
+            // 입사벡터( cue->rA )
+            double inx = rA.x()-cue.x(), iny=rA.y()-cue.y();
+            double[] inU = geometry.unit(inx,iny);
+            // 입사 기준 오른쪽으로 90° 회전한 벡터를 가정해 출구 방향 근사
+            // (정교하진 않지만, 탐색용 err 비교에는 충분)
+            double outX = -inU[1], outY = +inU[0];
+            double[] outRot = geometry.rotateDeg(outX, outY, outDegFromIn-90.0); // 90을 기준으로 회전
+
+            // 단순 throw 보정(두꺼울수록 몇 도 붙는다)
+            double throwDeg = phys.getThrowDegAtThick() * Math.max(0, (thickness-0.5))*2.0;
+            double[] out = geometry.rotateDeg(outRot[0], outRot[1], throwDeg);
+
+            double angErr = geometry.angleBetween(out[0], out[1], wantU[0], wantU[1]);
+            worst = Math.min(worst, angErr); // vTips 중 최소
+        }
+        return worst;
+    }
+
+    private Tip argminTip(BallPos cue, BallPos rA, double thickness, String contact, Tip[] vTips, double[] wantU){
+        double best=999; Tip bestTip=vTips[0];
+        for (Tip vt: vTips){
+            double e = impactError(cue, rA, thickness, contact, new Tip[]{vt}, wantU);
+            if (e<best){ best=e; bestTip=vt; }
+        }
+        // 수평팁은 direct에선 우선 none (얇은 커트면 외사이드 1팁 권고 정도는 directPlan에서 별도 보정)
+        return new Tip(bestTip.v(), "none");
+    }
+
+    /** 충돌 이후 큐볼/1적구를 간단 추적하여 최근접거리 기반 키스 위험을 계산(0~1). */
+    private double kissRiskSim(BallPos cue, BallPos rA, double[] cueOutU, double[] objOutU, double baseSpeed){
+        // 아주 단순: STEP 단위로 진행, 반지름은 R, 최근접거리로 위험 산출
+        double R = 0.0251; // 기본값 (테이블에 맞게)
+        double t=0; double minD=999;
+        double cueX=rA.x(), cueY=rA.y();
+        double objX=rA.x(), objY=rA.y();
+        double cueV = baseSpeed;         // 상대값
+        double objV = baseSpeed * 0.6;   // 적구는 대체로 더 느리게
+
+        while (t < KISS_SIM_TIME){
+            cueX += cueOutU[0]*cueV*STEP;
+            cueY += cueOutU[1]*cueV*STEP;
+            objX += objOutU[0]*objV*STEP;
+            objY += objOutU[1]*objV*STEP;
+            double d = Math.hypot(cueX-objX, cueY-objY);
+            minD = Math.min(minD, d);
+            // 간단 감속
+            cueV *= (1.0 - phys.getRollDecayPerUnit()*STEP);
+            objV *= (1.0 - phys.getRollDecayPerUnit()*STEP);
+            t += STEP;
+        }
+        double safe = (minD - 2.0*R) / (1.5*R); // 2R보다 얼마나 여유 있는지
+        double risk = 1.0 - geometry.clamp(safe, 0.0, 1.0);
+        return geometry.clamp(risk, 0.0, 1.0);
+    }
+
+    /** polyLine 기준으로 득점 성공을 근사 판단(마지막 점이 rB에 충분히 가깝다 등) */
+    private boolean isScored(List<double[]> poly, BallPos rB){
+        double[] last = poly.get(poly.size()-1);
+        double d = Math.hypot(last[0]-rB.x(), last[1]-rB.y());
+        return d <= 2.2 * 0.0251; // 2R 조금 여유
+    }
+
+    /** 간단 몬테카를로: 에임 각/속도/팁 지터 → 경로 재구성 → 성공여부 */
+    private double monteCarloSuccess(Plan base, BallPos cue, BallPos rA, BallPos rB){
+        int N = 40, succ=0;
+        for (int i=0;i<N;i++){
+            // 에임 각 ±0.3°, 속도 ±5% (간단히 poly pertubation: rA쪽 에임점만 회전/스케일)
+            BallPos aim = base.aim();
+            double vx = aim.x()-cue.x(), vy = aim.y()-cue.y();
+            double angJit = (Math.random()*2-1) * AIM_DEG_JITTER;
+            double[] rot = geometry.rotateDeg(vx, vy, angJit);
+            double speedScale = 1.0 + (Math.random()*2-1)*SPEED_JITTER;
+
+            BallPos aimJ = new BallPos(cue.x()+rot[0]*speedScale, cue.y()+rot[1]*speedScale);
+
+            List<double[]> perturbed = new ArrayList<>();
+            perturbed.add(new double[]{cue.x(), cue.y()});
+            perturbed.add(new double[]{aimJ.x(), aimJ.y()});
+            // 나머지 포인트는 원본대로 (간단 근사)
+            for (int k=2;k<base.polyLine().size();k++){
+                perturbed.add(base.polyLine().get(k));
+            }
+            if (isScored(perturbed, rB)) succ++;
+        }
+        return succ/(double)N;
+    }
+
 }
